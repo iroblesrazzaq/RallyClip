@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreVideo
+import VideoToolbox
 import XCTest
 @testable import RallyClipKit
 
@@ -85,6 +86,88 @@ final class CompositionTests: XCTestCase {
         let (formats, frameRate) = try await track.load(.formatDescriptions, .nominalFrameRate)
         XCTAssertEqual(formats.first?.mediaSubType.rawValue, kCMVideoCodecType_HEVC)
         XCTAssertEqual(frameRate, 60, accuracy: 1)
+    }
+
+    func testHDRExportUsesHEVCAndPreservesColorMetadata() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appendingPathComponent("30fps-hlg.mp4")
+        let writer = try AVAssetWriter(outputURL: input, fileType: .mp4)
+        let inputWriter = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: 128,
+            AVVideoHeightKey: 96,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel
+            ],
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020
+            ]
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: inputWriter, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+            kCVPixelBufferWidthKey as String: 128,
+            kCVPixelBufferHeightKey as String: 96
+        ])
+        writer.add(inputWriter)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for index in 0..<60 {
+            while !inputWriter.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+            var buffer: CVPixelBuffer?
+            let pool = try XCTUnwrap(adaptor.pixelBufferPool)
+            XCTAssertEqual(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer), kCVReturnSuccess)
+            let pixel = try XCTUnwrap(buffer)
+            CVBufferSetAttachment(pixel, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+            CVBufferSetAttachment(pixel, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
+            CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+            CVPixelBufferLockBaseAddress(pixel, [])
+            for plane in 0..<CVPixelBufferGetPlaneCount(pixel) {
+                if let base = CVPixelBufferGetBaseAddressOfPlane(pixel, plane) {
+                    memset(base, 64, CVPixelBufferGetBytesPerRowOfPlane(pixel, plane) * CVPixelBufferGetHeightOfPlane(pixel, plane))
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixel, [])
+            XCTAssertTrue(adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(index), timescale: 30)))
+        }
+        inputWriter.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
+
+        // Guard that the fixture triggers the HDR branch rather than the >30.5 fps branch.
+        let srcTracks = try await AVURLAsset(url: input).loadTracks(withMediaType: .video)
+        let srcTrack = try XCTUnwrap(srcTracks.first)
+        let (srcChars, srcFPS) = try await srcTrack.load(.mediaCharacteristics, .nominalFrameRate)
+        XCTAssertTrue(srcChars.contains(.containsHDRVideo))
+        XCTAssertLessThanOrEqual(srcFPS, 30.5)
+
+        let output = root.appendingPathComponent("export-hdr.mp4")
+        let source = Source(path: input.path, start: 0, duration: 2)
+        try await VideoExporter().export(sources: [source], points: [Point(start: 0.25, end: 1.25)], to: output) { _ in }
+
+        let outAsset = AVURLAsset(url: output)
+        let outTracks = try await outAsset.loadTracks(withMediaType: .video)
+        let outTrack = try XCTUnwrap(outTracks.first)
+        let (formats, outChars, outFPS) = try await outTrack.load(.formatDescriptions, .mediaCharacteristics, .nominalFrameRate)
+        let format = try XCTUnwrap(formats.first)
+        XCTAssertEqual(format.mediaSubType.rawValue, kCMVideoCodecType_HEVC)
+        XCTAssertTrue(outChars.contains(.containsHDRVideo))
+        XCTAssertEqual(outFPS, 30, accuracy: 1)
+        XCTAssertEqual(
+            CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries) as? String,
+            kCMFormatDescriptionColorPrimaries_ITU_R_2020 as String
+        )
+        XCTAssertEqual(
+            CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String,
+            kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String
+        )
+        let atoms = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Data]
+        let hvcC = try XCTUnwrap(atoms?["hvcC"])
+        XCTAssertGreaterThan(hvcC.count, 18)
+        XCTAssertEqual(Int(hvcC[17] & 0x07) + 8, 10, "HDR export must preserve 10-bit luma depth")
     }
 
     func testOnlyClipsThePointsTouchAreOpened() async throws {
