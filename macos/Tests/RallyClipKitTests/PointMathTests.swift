@@ -35,4 +35,39 @@ final class PointMathTests: XCTestCase {
         XCTAssertEqual(PointMath.sourceTime(at: 3, points: []), 0)
         XCTAssertEqual(try PointMath.validate([Point(start: 0, end: 1), Point(start: 1, end: 2)], duration: 2).count, 2)
     }
+
+    func testTrimClampsAgainstNeighborsMatchBoundsAndMinimumDuration() {
+        let base = [Point(start: 5, end: 10), Point(start: 12, end: 18)]
+        // Clamp against 0 and next neighbor.
+        XCTAssertEqual(PointMath.trim(base, index: 0, edge: .start, to: -3, duration: 30)[0], Point(start: 0, end: 10))
+        XCTAssertEqual(PointMath.trim(base, index: 0, edge: .end, to: 15, duration: 30)[0], Point(start: 5, end: 12))
+        // Clamp against previous neighbor and match duration.
+        XCTAssertEqual(PointMath.trim(base, index: 1, edge: .start, to: 8, duration: 30)[1], Point(start: 10, end: 18))
+        XCTAssertEqual(PointMath.trim(base, index: 1, edge: .end, to: 45, duration: 30)[1], Point(start: 12, end: 30))
+        // Enforce minimumDuration (0.1 s) when dragging past the opposite edge.
+        let tinyStart = PointMath.trim(base, index: 0, edge: .start, to: 20, duration: 30)[0]
+        XCTAssertEqual(tinyStart.start, 9.9, accuracy: 1e-9)
+        let tinyEnd = PointMath.trim(base, index: 0, edge: .end, to: 1, duration: 30)[0]
+        XCTAssertEqual(tinyEnd.end, 5.1, accuracy: 1e-9)
+    }
+
+    func testSplitAndMergeWithNext() throws {
+        let base = [Point(start: 10, end: 20), Point(start: 25, end: 32)]
+        // Reject splits outside or within minimumDuration of either boundary.
+        XCTAssertNil(PointMath.split(base, index: 0, at: 10))
+        XCTAssertNil(PointMath.split(base, index: 0, at: 10.05))
+        XCTAssertNil(PointMath.split(base, index: 0, at: 19.95))
+        XCTAssertNil(PointMath.split(base, index: 99, at: 15))
+
+        let split = try XCTUnwrap(PointMath.split(base, index: 0, at: 14.5))
+        XCTAssertEqual(split, [Point(start: 10, end: 14.5), Point(start: 14.5, end: 20), Point(start: 25, end: 32)])
+        XCTAssertEqual(try PointMath.validate(split, duration: 40), split)
+
+        // Merge brings them back together or joins across a gap.
+        let rejoined = try XCTUnwrap(PointMath.mergeWithNext(split, index: 0))
+        XCTAssertEqual(rejoined, base)
+        let acrossGap = try XCTUnwrap(PointMath.mergeWithNext(base, index: 0))
+        XCTAssertEqual(acrossGap, [Point(start: 10, end: 32)])
+        XCTAssertNil(PointMath.mergeWithNext(acrossGap, index: 0))
+    }
 }

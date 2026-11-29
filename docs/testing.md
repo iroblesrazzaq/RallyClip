@@ -43,9 +43,9 @@ Last known (2026-10-27): exit 0 with `.venv-train`.
 
 ## Native macOS
 
-`swift test --package-path macos`: **26 passed** on 2026-10-29 (12 before the v0.7.2 UI work, 5 on 2026-10-27): timeline zoom
-window (anchor, 1 s limit, pan, reveal, off-screen playhead, hour labels, bar click hit test, Points Only gap seek) and library sort/drag order, plus a
-synthetic camera-boundary composition/export/frame-content test, mixed-rotation rejection, a point end just past the footage, only touched clips opened, and the intro schedule. Swift requires
+`swift test --package-path macos`: **31 passed** on 2026-11-29 (28 with 60 fps + 30 fps 10-bit HLG HEVC export tests, 26 on 2026-10-29): timeline zoom
+window (anchor, 1 s limit, pan, reveal, off-screen playhead, hour labels, bar click hit test, zoomed edge-handle hit test + seam tie-break, Points Only gap seek), point trim/split/merge math, and library sort/drag order, plus a
+synthetic camera-boundary composition/export/frame-content test, 60 fps + HDR HEVC export tests, mixed-rotation rejection, a point end just past the footage, only touched clips opened, and the intro schedule. Swift requires
 normal host access to its caches and media services.
 
 `$PY scripts/native/smoke.py --backend dist/native/RallyClip.app/Contents/Resources/Backend/RallyClipBackend`

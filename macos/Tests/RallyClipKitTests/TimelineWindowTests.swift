@@ -103,4 +103,47 @@ final class TimelineHitTests: XCTestCase {
         XCTAssertEqual(window.pointIndex(atX: 200, width: 1000, points: points, total: 100), 0)  // 17 s
         XCTAssertEqual(window.pointIndex(atX: 800, width: 1000, points: points, total: 100), 1)  // 23 s
     }
+
+    func testEdgeHandlesRequireZoomAndRespectSelectedSeam() {
+        var window = TimelineWindow()
+        // At 0..100 s on 1000 px (10 px/s): point 0 is 100..200 px, point 1 is 200..300 px, point 2 is 0.1 px (< 10 px).
+        XCTAssertEqual(
+            window.handleHit(atX: 100, width: 1000, points: points, selected: 0, total: 100),
+            TimelineWindow.HandleHit(index: 0, edge: .start)
+        )
+        // Middle of bar is not a handle, so clicking still selects/scrubs normally.
+        XCTAssertNil(window.handleHit(atX: 150, width: 1000, points: points, selected: 0, total: 100))
+        // Tiny bar (point 2, 0.01 s = 0.1 px wide) does not expose handles until zoomed in.
+        XCTAssertNil(window.handleHit(atX: 500, width: 1000, points: points, selected: 2, total: 100))
+
+        // Shared seam at x = 200 (20 s): active selection owns the seam.
+        XCTAssertEqual(
+            window.handleHit(atX: 200, width: 1000, points: points, selected: 0, total: 100),
+            TimelineWindow.HandleHit(index: 0, edge: .end)
+        )
+        XCTAssertEqual(
+            window.handleHit(atX: 200, width: 1000, points: points, selected: 1, total: 100),
+            TimelineWindow.HandleHit(index: 1, edge: .start)
+        )
+        // When neither touching bar is selected, interior side disambiguates.
+        XCTAssertEqual(
+            window.handleHit(atX: 198, width: 1000, points: points, selected: 2, total: 100),
+            TimelineWindow.HandleHit(index: 0, edge: .end)
+        )
+        XCTAssertEqual(
+            window.handleHit(atX: 202, width: 1000, points: points, selected: 2, total: 100),
+            TimelineWindow.HandleHit(index: 1, edge: .start)
+        )
+
+        // Zooming into the 0.01 s bar (span = 1 s on 1000 px -> 10 px wide) unlocks its handles.
+        window.zoom(by: 100, anchor: 0.5, total: 100)  // 49.5..50.5 s
+        XCTAssertEqual(
+            window.handleHit(atX: 500, width: 1000, points: points, selected: 2, total: 100),
+            TimelineWindow.HandleHit(index: 2, edge: .start)
+        )
+        XCTAssertEqual(
+            window.handleHit(atX: 510, width: 1000, points: points, selected: 2, total: 100),
+            TimelineWindow.HandleHit(index: 2, edge: .end)
+        )
+    }
 }
