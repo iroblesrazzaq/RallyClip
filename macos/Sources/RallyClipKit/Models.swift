@@ -138,6 +138,20 @@ public enum PointMath {
         }
         return cursor
     }
+
+    /// Steps from `sourceTime` by `delta` seconds. In Points Only mode, steps along the
+    /// stitched composition timeline so backward/forward steps cross cuts cleanly instead of
+    /// landing in a gap and snapping back to the cut boundary.
+    public static func steppedSourceTime(from sourceTime: Double, by delta: Double, points: [Point], pointOnly: Bool, duration: Double) -> Double {
+        guard sourceTime.isFinite, delta.isFinite, duration.isFinite else { return sourceTime }
+        let clampedDuration = max(0, duration)
+        guard pointOnly else { return min(clampedDuration, max(0, sourceTime + delta)) }
+        guard !points.isEmpty else { return 0 }
+        let compTotal = points.reduce(0) { $0 + $1.duration }
+        let currentComp = playbackTime(at: sourceTime, points: points)
+        let nextComp = min(compTotal, max(0, currentComp + delta))
+        return self.sourceTime(at: nextComp, points: points)
+    }
 }
 
 /// Camera clips in a chosen folder, in natural name order. Skips hidden files

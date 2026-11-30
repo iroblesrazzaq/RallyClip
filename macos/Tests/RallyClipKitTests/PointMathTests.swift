@@ -70,4 +70,29 @@ final class PointMathTests: XCTestCase {
         XCTAssertEqual(acrossGap, [Point(start: 10, end: 32)])
         XCTAssertNil(PointMath.mergeWithNext(acrossGap, index: 0))
     }
+
+    func testSteppedSourceTimeCrossesCutsInPointsOnlyMode() {
+        // Points [10, 15] and [40, 44]: stepping left from 40.0 in Points Only crosses the gap into 14.95.
+        XCTAssertEqual(
+            PointMath.steppedSourceTime(from: 40, by: -0.05, points: points, pointOnly: true, duration: 60),
+            14.95,
+            accuracy: 1e-9
+        )
+        // Stepping right across the end of point 1 lands inside point 2.
+        XCTAssertEqual(
+            PointMath.steppedSourceTime(from: 14.98, by: 0.05, points: points, pointOnly: true, duration: 60),
+            40.03,
+            accuracy: 1e-9
+        )
+        // Clamps at first point start and last point end in Points Only mode.
+        XCTAssertEqual(PointMath.steppedSourceTime(from: 10, by: -1, points: points, pointOnly: true, duration: 60), 10)
+        XCTAssertEqual(PointMath.steppedSourceTime(from: 44, by: 1, points: points, pointOnly: true, duration: 60), 44)
+        // In Full Match / Edit mode, steps linearly across gaps within [0, duration].
+        XCTAssertEqual(
+            PointMath.steppedSourceTime(from: 40, by: -0.05, points: points, pointOnly: false, duration: 60),
+            39.95,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(PointMath.steppedSourceTime(from: 0.1, by: -1, points: points, pointOnly: false, duration: 60), 0)
+    }
 }

@@ -1102,6 +1102,49 @@ def test_segment_edits_validation_and_missing_item(tmp_path, monkeypatch):
     assert (item_dir / "segments_edited.csv").exists()
 
 
+def test_library_segments_survives_concurrent_reset_unlink(tmp_path, monkeypatch):
+    from gui import app as gui_app
+
+    library = tmp_path / "library"
+    item_dir = library / "match-1"
+    item_dir.mkdir(parents=True)
+    (item_dir / "source.mp4").write_bytes(b"full video")
+    (item_dir / "segments.csv").write_text("start_time,end_time\n1.0,3.0\n", encoding="utf-8")
+    edited_path = item_dir / "segments_edited.csv"
+    edited_path.write_text("start_time,end_time\n0.5,4.0\n", encoding="utf-8")
+    monkeypatch.setattr(gui_app, "LIBRARY_DIR", library)
+
+    real_read = gui_app._sorted_point_intervals
+
+    def unlink_before_exists_then_read(path):
+        if path == edited_path and edited_path.exists():
+            edited_path.unlink()
+        return real_read(path)
+
+    monkeypatch.setattr(gui_app, "_sorted_point_intervals", unlink_before_exists_then_read)
+    resp = gui_app.app.test_client().get("/api/library/match-1/segments")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["edited"] is False
+    assert body["segments"] == [{"start": 1.0, "end": 3.0}]
+
+    # Also cover the narrower race where exists() succeeded and open() raises FileNotFoundError.
+    edited_path.write_text("start_time,end_time\n0.5,4.0\n", encoding="utf-8")
+
+    def unlink_and_raise_fnf(path):
+        if path == edited_path and edited_path.exists():
+            edited_path.unlink()
+            raise FileNotFoundError(path)
+        return real_read(path)
+
+    monkeypatch.setattr(gui_app, "_sorted_point_intervals", unlink_and_raise_fnf)
+    resp2 = gui_app.app.test_client().get("/api/library/match-1/segments")
+    assert resp2.status_code == 200
+    body2 = resp2.get_json()
+    assert body2["edited"] is False
+    assert body2["segments"] == [{"start": 1.0, "end": 3.0}]
+
+
 def test_segment_edits_invalidate_lazy_export(tmp_path, monkeypatch):
     from gui import app as gui_app
 

@@ -28,6 +28,7 @@ final class ViewerModel: ObservableObject {
     @Published var window = TimelineWindow()
     @Published var notice: String?
     @Published private(set) var undoStack: [[Point]] = []
+    @Published private(set) var activeDragHit: TimelineWindow.HandleHit?
     private(set) var frameStep = 1.0 / 30.0
     private var activeDragSnapshot: [Point]?
     private var savedPoints: [Point] = []
@@ -47,12 +48,13 @@ final class ViewerModel: ObservableObject {
     var pointDuration: Double { points.reduce(0) { $0 + $1.duration } }
     var currentPoint: Point? { points.indices.contains(selected) ? points[selected] : nil }
     var hasChanges: Bool { points != savedPoints }
-    var canUndo: Bool { editing && !undoStack.isEmpty && !saving }
+    var isDraggingHandle: Bool { activeDragHit != nil }
+    var canUndo: Bool { editing && !undoStack.isEmpty && !saving && !isDraggingHandle }
     var canSplit: Bool {
-        guard editing, !saving, let point = currentPoint else { return false }
+        guard editing, !saving, !isDraggingHandle, let point = currentPoint else { return false }
         return sourceTime >= point.start + PointMath.minimumDuration && sourceTime <= point.end - PointMath.minimumDuration
     }
-    var canMergeNext: Bool { editing && !saving && points.indices.contains(selected) && selected + 1 < points.count }
+    var canMergeNext: Bool { editing && !saving && !isDraggingHandle && points.indices.contains(selected) && selected + 1 < points.count }
 
     init(match: Match, backend: Backend) {
         self.match = match; self.backend = backend; name = match.name
@@ -166,33 +168,47 @@ final class ViewerModel: ObservableObject {
     }
     func jump(_ index: Int) { guard points.indices.contains(index) else { return }; selected = index; seek(points[index].start) }
     func stepTime(by delta: Double) {
-        guard !loading else { return }
-        seek(sourceTime + delta, autoplay: false, exact: true)
+        guard !loading, !isDraggingHandle else { return }
+        let usePointsOnly = pointOnly && !editing
+        let next = PointMath.steppedSourceTime(
+            from: sourceTime,
+            by: delta,
+            points: playbackPoints,
+            pointOnly: usePointsOnly,
+            duration: total
+        )
+        seek(next, autoplay: false, exact: true)
+        if !editing, let index = points.firstIndex(where: { next >= $0.start && next < $0.end }) {
+            selected = index
+        }
     }
     func changeMode() { buildTask?.cancel(); buildTask = Task { await rebuild() } }
     func enterEdit() {
-        player.pause(); playing = false; undoStack = []; activeDragSnapshot = nil; editing = true; changeMode()
+        player.pause(); playing = false; undoStack = []; activeDragHit = nil; activeDragSnapshot = nil; editing = true; changeMode()
     }
     func discardEdit() {
-        points = savedPoints; undoStack = []; activeDragSnapshot = nil
+        guard !isDraggingHandle else { return }
+        points = savedPoints; undoStack = []; activeDragHit = nil; activeDragSnapshot = nil
         selected = min(selected, max(0, points.count - 1)); editing = false; changeMode()
     }
     func saveEdit() async {
+        guard !isDraggingHandle else { return }
         saving = true; defer { saving = false }
         do {
             let valid = try PointMath.validate(points, duration: total)
             let response = try await backend.save(valid, id: match.id)
             points = response.segments; savedPoints = points; edited = response.edited; selectedForExport = []
-            undoStack = []; activeDragSnapshot = nil
+            undoStack = []; activeDragHit = nil; activeDragSnapshot = nil
             editing = false; await rebuild(); notice = "Point edits saved"
         } catch { self.error = error.localizedDescription }
     }
     func reset() async {
+        guard !isDraggingHandle else { return }
         saving = true; defer { saving = false }
         do {
             let response = try await backend.reset(match.id)
             points = response.segments; savedPoints = points; edited = false; editing = false; selectedForExport = []
-            undoStack = []; activeDragSnapshot = nil
+            undoStack = []; activeDragHit = nil; activeDragSnapshot = nil
             selected = 0; await rebuild(); notice = "Restored model predictions"
         } catch { self.error = error.localizedDescription }
     }
@@ -210,29 +226,36 @@ final class ViewerModel: ObservableObject {
     }
     func beginHandleDrag(_ hit: TimelineWindow.HandleHit) {
         guard editing, !saving, points.indices.contains(hit.index) else { return }
+        activeDragHit = hit
         activeDragSnapshot = points
         selected = hit.index
         let edgeTime = hit.edge == .start ? points[hit.index].start : points[hit.index].end
         seek(edgeTime, autoplay: false, exact: false, reveal: false)
     }
     func cancelHandleDrag() {
-        guard let hitIndex = points.indices.contains(selected) ? selected : nil else { activeDragSnapshot = nil; return }
+        activeDragHit = nil
         activeDragSnapshot = nil
-        seek(sourceTime, autoplay: false, exact: true, reveal: false)
-        _ = hitIndex
+        if points.indices.contains(selected) {
+            seek(sourceTime, autoplay: false, exact: true, reveal: false)
+        }
     }
     func updateHandleDrag(_ hit: TimelineWindow.HandleHit, to time: Double, done: Bool) {
-        guard editing, !saving, points.indices.contains(hit.index) else { return }
+        guard editing, !saving, activeDragHit == hit, points.indices.contains(hit.index) else {
+            activeDragHit = nil
+            activeDragSnapshot = nil
+            return
+        }
         points = PointMath.trim(points, index: hit.index, edge: hit.edge, to: time, duration: total)
         let clamped = hit.edge == .start ? points[hit.index].start : points[hit.index].end
         seek(clamped, autoplay: false, exact: done, reveal: false)
         if done {
             if let snap = activeDragSnapshot, snap != points { pushUndo(snap) }
+            activeDragHit = nil
             activeDragSnapshot = nil
         }
     }
     func setBoundary(start: Bool, to value: Double) {
-        guard editing, !saving, points.indices.contains(selected), value.isFinite else { return }
+        guard editing, !saving, !isDraggingHandle, points.indices.contains(selected), value.isFinite else { return }
         let updated = PointMath.trim(points, index: selected, edge: start ? .start : .end, to: value, duration: total)
         guard updated != points else { return }
         pushUndo()
@@ -242,7 +265,7 @@ final class ViewerModel: ObservableObject {
         setBoundary(start: start, to: sourceTime)
     }
     func nudgeBoundary(start: Bool, by delta: Double) {
-        guard editing, !saving, let point = currentPoint else { return }
+        guard editing, !saving, !isDraggingHandle, let point = currentPoint else { return }
         let target = (start ? point.start : point.end) + delta
         let updated = PointMath.trim(points, index: selected, edge: start ? .start : .end, to: target, duration: total)
         guard updated != points else { return }
@@ -265,7 +288,7 @@ final class ViewerModel: ObservableObject {
         selectedForExport = []
     }
     func addPoint() {
-        guard !saving else { return }
+        guard !saving, !isDraggingHandle else { return }
         let start = max(0, min(sourceTime, total - PointMath.minimumDuration))
         guard !points.contains(where: { start >= $0.start && start < $0.end }) else { error = "There is already a point here."; return }
         pushUndo()
@@ -275,14 +298,19 @@ final class ViewerModel: ObservableObject {
         selectedForExport = []  // highlight picks are indices; an insert shifts them
     }
     func deletePoint() {
-        guard !saving, points.indices.contains(selected) else { return }
+        guard !saving, !isDraggingHandle, points.indices.contains(selected) else { return }
         pushUndo()
         points.remove(at: selected); selected = min(selected, max(0, points.count - 1)); selectedForExport = []
     }
-    /// Handles single-key and arrow shortcuts when no text field or modal dialog has focus.
+    /// Handles single-key and arrow shortcuts on the main viewer window when no text field, sheet, or modal dialog has focus.
     func handleKeyDown(_ event: NSEvent) -> Bool {
-        guard NSApp.modalWindow == nil, !(NSApp.keyWindow?.firstResponder is NSText) else { return false }
-        guard !loading, exportProgress == nil else { return false }
+        guard let window = event.window,
+              window.identifier?.rawValue == "main",
+              window.isKeyWindow,
+              window.attachedSheet == nil,
+              NSApp.modalWindow == nil,
+              !(window.firstResponder is NSText) else { return false }
+        guard !loading, !isDraggingHandle, exportProgress == nil else { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             .subtracting([.numericPad, .function, .capsLock])
         if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "z" {
@@ -360,6 +388,7 @@ final class ViewerModel: ObservableObject {
     func cancelExport() { exportTask?.cancel(); Task { await exporter.cancel() } }
     func close() {
         generation += 1; seekGeneration += 1; buildTask?.cancel(); player.pause(); player.replaceCurrentItem(with: nil)
+        activeDragHit = nil; activeDragSnapshot = nil
         if let observer { player.removeTimeObserver(observer); self.observer = nil }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }

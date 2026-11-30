@@ -99,9 +99,9 @@ struct ViewerView: View {
             }
             Spacer()
             if vm.editing {
-                Button("Discard") { vm.discardEdit() }.disabled(vm.saving)
+                Button("Discard") { vm.discardEdit() }.disabled(vm.saving || vm.isDraggingHandle)
                 Button(vm.saving ? "Saving…" : "Save Edits") { Task { await vm.saveEdit() } }
-                    .buttonStyle(.borderedProminent).disabled(vm.saving).accessibilityIdentifier("saveEdits")
+                    .buttonStyle(.borderedProminent).disabled(vm.saving || vm.isDraggingHandle).accessibilityIdentifier("saveEdits")
             } else {
                 Button { vm.enterEdit() } label: { Label("Edit Points", systemImage: "slider.horizontal.3") }
                     .disabled(vm.loading || vm.exportProgress != nil).accessibilityIdentifier("editPoints")
@@ -238,10 +238,10 @@ struct ViewerView: View {
             HStack {
                 Text("Zoom in and drag a point's edges to trim · ←/→ frame · ⇧←/⇧→ 0.5s · [ / ] trim · S split · M merge · ⌘Z undo").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Restore Original…") { showReset = true }.disabled(vm.saving)
+                Button("Restore Original…") { showReset = true }.disabled(vm.saving || vm.isDraggingHandle)
             }
         }.padding(14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-            .disabled(vm.saving)  // the save response replaces the points
+            .disabled(vm.saving || vm.isDraggingHandle)  // the save response replaces the points
     }
 }
 
