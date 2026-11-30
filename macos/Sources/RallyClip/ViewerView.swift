@@ -99,9 +99,9 @@ struct ViewerView: View {
             }
             Spacer()
             if vm.editing {
-                Button("Discard") { vm.discardEdit() }.disabled(vm.saving)
+                Button("Discard") { vm.discardEdit() }.disabled(vm.saving || vm.isDraggingHandle)
                 Button(vm.saving ? "Saving…" : "Save Edits") { Task { await vm.saveEdit() } }
-                    .buttonStyle(.borderedProminent).disabled(vm.saving).accessibilityIdentifier("saveEdits")
+                    .buttonStyle(.borderedProminent).disabled(vm.saving || vm.isDraggingHandle).accessibilityIdentifier("saveEdits")
             } else {
                 Button { vm.enterEdit() } label: { Label("Edit Points", systemImage: "slider.horizontal.3") }
                     .disabled(vm.loading || vm.exportProgress != nil).accessibilityIdentifier("editPoints")
@@ -149,16 +149,29 @@ struct ViewerView: View {
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
                 ZStack {
-                    TimelineCanvas(points: vm.points, selected: vm.selected, time: vm.sourceTime, total: total, window: vm.window)
+                    TimelineCanvas(points: vm.points, selected: vm.selected, editing: vm.editing, time: vm.sourceTime, total: total, window: vm.window)
                     TimelineInput(
                         press: { x, clicks in
                             vm.clickTimeline(point: vm.window.pointIndex(atX: x, width: width, points: vm.points, total: total), clicks: clicks)
                         },
                         scrub: { x, done in vm.seek(vm.window.time(at: x / width, total: total), autoplay: false, exact: done) },
+                        handleAt: { x in
+                            guard vm.editing, !vm.saving else { return nil }
+                            guard let hit = vm.window.handleHit(atX: x, width: width, points: vm.points, selected: vm.selected, total: total),
+                                  vm.points.indices.contains(hit.index) else { return nil }
+                            let edgeTime = hit.edge == .start ? vm.points[hit.index].start : vm.points[hit.index].end
+                            let edgeX = CGFloat(vm.window.fraction(of: edgeTime, total: total)) * width
+                            return (hit, edgeX)
+                        },
+                        beginHandle: { hit in vm.beginHandleDrag(hit) },
+                        dragHandle: { hit, x, done in
+                            vm.updateHandleDrag(hit, to: vm.window.time(at: x / width, total: total), done: done)
+                        },
+                        cancelHandle: { vm.cancelHandleDrag() },
                         zoom: { factor, x in vm.window.zoom(by: factor, anchor: x / width, total: total) },
                         pan: { dx in vm.window.pan(by: -dx / width * shown.span, total: total) })
                 }
-            }.frame(height: 48).help(vm.editing ? "Click a point to select it for editing." : "Click a point to select it. Double-click to edit it.")
+            }.frame(height: 48).help(vm.editing ? "Zoom in and drag a point's edges to trim, or click to select." : "Click a point to select it. Double-click to edit it.")
                 .accessibilityElement().accessibilityLabel("Match timeline")
                 .accessibilityValue("\(formatTime(vm.sourceTime)) of \(formatTime(total))")
             HStack { Text(timelineLabel(shown.start, span: shown.span)); Spacer(); Text(timelineLabel(shown.start + shown.span, span: shown.span)) }
@@ -199,29 +212,36 @@ struct ViewerView: View {
             HStack {
                 Label("Edit point boundaries", systemImage: "scissors").font(.headline)
                 Spacer()
+                Button("Undo") { vm.undo() }.disabled(!vm.canUndo).help("Undo (⌘Z)")
                 Button("Add at Playhead") { vm.addPoint() }
-                Button("Delete Point", role: .destructive) { vm.deletePoint() }.disabled(vm.currentPoint == nil)
+                Button("Split at Playhead") { vm.splitPoint() }.disabled(!vm.canSplit).help("Split selected point at the playhead (S)")
+                Button("Merge Next") { vm.mergeNextPoint() }.disabled(!vm.canMergeNext).help("Merge selected point with the next point (M)")
+                Button("Delete Point", role: .destructive) { vm.deletePoint() }.disabled(vm.currentPoint == nil).help("Delete selected point (⌫)")
             }
             if vm.currentPoint != nil {
-                HStack {
+                HStack(spacing: 8) {
                     Text("Start")
-                    TextField("Start seconds", value: Binding(get: { vm.currentPoint?.start ?? 0 }, set: { if vm.points.indices.contains(vm.selected) { vm.points[vm.selected].start = $0 } }), format: .number.precision(.fractionLength(3)))
-                        .frame(width: 95).textFieldStyle(.roundedBorder)
-                    Button("Set to Playhead") { vm.trim(start: true) }
+                    TextField("Start seconds", value: Binding(get: { vm.currentPoint?.start ?? 0 }, set: { vm.setBoundary(start: true, to: $0) }), format: .number.precision(.fractionLength(3)))
+                        .frame(width: 90).textFieldStyle(.roundedBorder)
+                    Button("−0.5s") { vm.nudgeBoundary(start: true, by: -0.5) }.controlSize(.small)
+                    Button("+0.5s") { vm.nudgeBoundary(start: true, by: 0.5) }.controlSize(.small)
+                    Button("Set [") { vm.trim(start: true) }.help("Set start to playhead ([)")
                     Spacer()
                     Text("End")
-                    TextField("End seconds", value: Binding(get: { vm.currentPoint?.end ?? 0 }, set: { if vm.points.indices.contains(vm.selected) { vm.points[vm.selected].end = $0 } }), format: .number.precision(.fractionLength(3)))
-                        .frame(width: 95).textFieldStyle(.roundedBorder)
-                    Button("Set to Playhead") { vm.trim(start: false) }
+                    TextField("End seconds", value: Binding(get: { vm.currentPoint?.end ?? 0 }, set: { vm.setBoundary(start: false, to: $0) }), format: .number.precision(.fractionLength(3)))
+                        .frame(width: 90).textFieldStyle(.roundedBorder)
+                    Button("−0.5s") { vm.nudgeBoundary(start: false, by: -0.5) }.controlSize(.small)
+                    Button("+0.5s") { vm.nudgeBoundary(start: false, by: 0.5) }.controlSize(.small)
+                    Button("Set ]") { vm.trim(start: false) }.help("Set end to playhead (])")
                 }.font(.callout)
             }
             HStack {
-                Text("Click a point's bar or card to select it, scrub, then set its start or end. Times are in source seconds.").font(.caption).foregroundStyle(.secondary)
+                Text("Zoom in and drag a point's edges to trim · ←/→ frame · ⇧←/⇧→ 0.5s · [ / ] trim · S split · M merge · ⌘Z undo").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Restore Original…") { showReset = true }.disabled(vm.saving)
+                Button("Restore Original…") { showReset = true }.disabled(vm.saving || vm.isDraggingHandle)
             }
         }.padding(14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-            .disabled(vm.saving)  // the save response replaces the points
+            .disabled(vm.saving || vm.isDraggingHandle)  // the save response replaces the points
     }
 }
 
@@ -229,6 +249,7 @@ struct ViewerView: View {
 private struct TimelineCanvas: View {
     let points: [Point]
     let selected: Int
+    let editing: Bool
     let time: Double
     let total: Double
     let window: TimelineWindow
@@ -238,10 +259,32 @@ private struct TimelineCanvas: View {
             let x = { (t: Double) in CGFloat((t - shown.start) / shown.span) * size.width }
             context.fill(Path(roundedRect: bar, cornerRadius: 6), with: .color(.secondary.opacity(0.18)))
             for (index, point) in points.enumerated() where point.end >= shown.start && point.start <= shown.start + shown.span {
-                let left = max(-4, x(point.start)), right = min(size.width + 4, x(point.end))
+                let rawLeft = x(point.start), rawRight = x(point.end)
+                let left = max(-4, rawLeft), right = min(size.width + 4, rawRight)
                 let rect = CGRect(x: left, y: 7, width: max(TimelineWindow.minimumBar, right - left), height: 24)
                 context.fill(Path(roundedRect: rect, cornerRadius: 3),
                              with: .color(index == selected ? .rallyGreen : .rallyGreen.opacity(0.4)))
+                if editing, rawRight - rawLeft >= CGFloat(TimelineWindow.minimumHandleBarWidth) {
+                    let active = index == selected
+                    let gripWidth: CGFloat = active ? 3.5 : 2.0
+                    let gripY: CGFloat = active ? 5 : 7
+                    let gripHeight: CGFloat = active ? 28 : 24
+                    let color: Color = active ? .white : .white.opacity(0.55)
+                    if rawLeft >= -2 && rawLeft <= size.width + 2 {
+                        let startGrip = CGRect(x: rawLeft - gripWidth / 2, y: gripY, width: gripWidth, height: gripHeight)
+                        if active {
+                            context.fill(Path(roundedRect: startGrip.insetBy(dx: -0.75, dy: -0.75), cornerRadius: 2), with: .color(.black.opacity(0.45)))
+                        }
+                        context.fill(Path(roundedRect: startGrip, cornerRadius: 1.5), with: .color(color))
+                    }
+                    if rawRight >= -2 && rawRight <= size.width + 2 {
+                        let endGrip = CGRect(x: rawRight - gripWidth / 2, y: gripY, width: gripWidth, height: gripHeight)
+                        if active {
+                            context.fill(Path(roundedRect: endGrip.insetBy(dx: -0.75, dy: -0.75), cornerRadius: 2), with: .color(.black.opacity(0.45)))
+                        }
+                        context.fill(Path(roundedRect: endGrip, cornerRadius: 1.5), with: .color(color))
+                    }
+                }
             }
             if let head = window.playheadX(time, total: total, width: size.width).map({ CGFloat($0) }) {
                 context.fill(Path(CGRect(x: head - 2, y: 0, width: 4, height: 38)), with: .color(.black.opacity(0.45)))
@@ -266,23 +309,85 @@ private struct TimelineInput: NSViewRepresentable {
     var press: (CGFloat, Int) -> Void
     /// x in points; `done` on mouse up, for an exact seek.
     var scrub: (CGFloat, Bool) -> Void
+    /// Returns a point boundary handle and its exact x position when zoomed enough in Edit Points.
+    var handleAt: (CGFloat) -> (hit: TimelineWindow.HandleHit, edgeX: CGFloat)?
+    var beginHandle: (TimelineWindow.HandleHit) -> Void
+    var dragHandle: (TimelineWindow.HandleHit, CGFloat, Bool) -> Void
+    var cancelHandle: () -> Void
     /// factor > 1 zooms in, at x.
     var zoom: (Double, CGFloat) -> Void
     /// Content moves right by dx points.
     var pan: (CGFloat) -> Void
     func makeNSView(context: Context) -> InputView { InputView() }
-    func updateNSView(_ view: InputView, context: Context) { view.press = press; view.scrub = scrub; view.zoom = zoom; view.pan = pan }
+    func updateNSView(_ view: InputView, context: Context) {
+        view.press = press; view.scrub = scrub
+        view.handleAt = handleAt; view.beginHandle = beginHandle
+        view.dragHandle = dragHandle; view.cancelHandle = cancelHandle
+        view.zoom = zoom; view.pan = pan
+    }
 
     final class InputView: NSView {
         var press: ((CGFloat, Int) -> Void)?
         var scrub: ((CGFloat, Bool) -> Void)?
+        var handleAt: ((CGFloat) -> (hit: TimelineWindow.HandleHit, edgeX: CGFloat)?)?
+        var beginHandle: ((TimelineWindow.HandleHit) -> Void)?
+        var dragHandle: ((TimelineWindow.HandleHit, CGFloat, Bool) -> Void)?
+        var cancelHandle: (() -> Void)?
         var zoom: ((Double, CGFloat) -> Void)?
         var pan: ((CGFloat) -> Void)?
+        private var draggedHandle: (hit: TimelineWindow.HandleHit, grabOffset: CGFloat, didDrag: Bool)?
+        private var tracking: NSTrackingArea?
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+            addTrackingArea(area)
+            tracking = area
+        }
         private func x(_ event: NSEvent) -> CGFloat { min(bounds.width, max(0, convert(event.locationInWindow, from: nil).x)) }
-        override func mouseDown(with event: NSEvent) { press?(x(event), event.clickCount); scrub?(x(event), false) }
-        override func mouseDragged(with event: NSEvent) { scrub?(x(event), false) }
-        override func mouseUp(with event: NSEvent) { scrub?(x(event), true) }
+        private func clampedX(_ raw: CGFloat) -> CGFloat { min(bounds.width, max(0, raw)) }
+        private func refreshCursor(at pointX: CGFloat) {
+            if draggedHandle != nil || handleAt?(pointX) != nil { NSCursor.resizeLeftRight.set() }
+            else { NSCursor.arrow.set() }
+        }
+        override func mouseMoved(with event: NSEvent) { refreshCursor(at: x(event)) }
+        override func mouseExited(with event: NSEvent) { if draggedHandle == nil { NSCursor.arrow.set() } }
+        override func mouseDown(with event: NSEvent) {
+            let at = x(event)
+            if let target = handleAt?(at) {
+                draggedHandle = (target.hit, target.edgeX - at, false)
+                NSCursor.resizeLeftRight.set()
+                beginHandle?(target.hit)
+                return
+            }
+            draggedHandle = nil
+            press?(at, event.clickCount)
+            scrub?(at, false)
+        }
+        override func mouseDragged(with event: NSEvent) {
+            let at = x(event)
+            if var state = draggedHandle {
+                state.didDrag = true
+                draggedHandle = state
+                NSCursor.resizeLeftRight.set()
+                dragHandle?(state.hit, clampedX(at + state.grabOffset), false)
+            } else {
+                scrub?(at, false)
+            }
+        }
+        override func mouseUp(with event: NSEvent) {
+            let at = x(event)
+            if let state = draggedHandle {
+                draggedHandle = nil
+                if state.didDrag { dragHandle?(state.hit, clampedX(at + state.grabOffset), true) }
+                else { cancelHandle?() }
+                refreshCursor(at: at)
+            } else {
+                scrub?(at, true)
+                refreshCursor(at: at)
+            }
+        }
         override func magnify(with event: NSEvent) { zoom?(1 + event.magnification, x(event)) }
         override func scrollWheel(with event: NSEvent) {
             let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY

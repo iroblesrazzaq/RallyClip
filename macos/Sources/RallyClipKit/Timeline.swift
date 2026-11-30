@@ -58,6 +58,15 @@ public struct TimelineWindow: Equatable, Sendable {
     /// The point whose bar is under `x` on a bar `width` wide. Bars are drawn at least
     /// `minimumBar` wide and take `slop` extra on each side, so a short point stays clickable.
     public static let minimumBar = 3.0
+    /// Minimum drawn width (px) before a bar exposes left/right drag handles in Edit Points.
+    public static let minimumHandleBarWidth = 10.0
+
+    public struct HandleHit: Equatable, Sendable {
+        public let index: Int
+        public let edge: PointMath.BoundaryEdge
+        public init(index: Int, edge: PointMath.BoundaryEdge) { self.index = index; self.edge = edge }
+    }
+
     public func pointIndex(atX x: Double, width: Double, points: [Point], total: Double, slop: Double = 3) -> Int? {
         guard width > 0, x.isFinite else { return nil }
         let now = visible(total: total), scale = width / now.span
@@ -69,6 +78,33 @@ public struct TimelineWindow: Equatable, Sendable {
             if gap <= slop, gap < best?.gap ?? .infinity { best = (index, gap) }
         }
         return best?.index
+    }
+
+    /// Hit-tests the start/end handles of bars wide enough to drag cleanly at the current zoom.
+    /// Touching boundaries break ties toward `selected` so the active point keeps control of its edge.
+    public func handleHit(atX x: Double, width: Double, points: [Point], selected: Int?, total: Double, slop: Double = 6) -> HandleHit? {
+        guard width > 0, x.isFinite else { return nil }
+        let now = visible(total: total), scale = width / now.span
+        var best: (hit: HandleHit, score: Double)?
+        for (index, point) in points.enumerated() {
+            let left = (point.start - now.start) * scale
+            let right = (point.end - now.start) * scale
+            let drawn = right - left
+            guard drawn + 1e-6 >= Self.minimumHandleBarWidth else { continue }
+            let inner = min(slop, drawn * 0.35)
+            let bias = index == selected ? -0.5 : 0.0
+            if x >= left - slop, x <= left + inner {
+                let inside = x >= left ? -0.01 : 0.0
+                let score = abs(x - left) + bias + inside
+                if score < best?.score ?? .infinity { best = (HandleHit(index: index, edge: .start), score) }
+            }
+            if x >= right - inner, x <= right + slop {
+                let inside = x <= right ? -0.01 : 0.0
+                let score = abs(x - right) + bias + inside
+                if score < best?.score ?? .infinity { best = (HandleHit(index: index, edge: .end), score) }
+            }
+        }
+        return best?.hit
     }
     /// h:mm:ss.t (or m:ss.t under an hour), for a deep zoom.
     public static func fineLabel(_ seconds: Double) -> String {

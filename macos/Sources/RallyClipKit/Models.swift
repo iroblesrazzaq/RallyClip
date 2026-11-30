@@ -57,6 +57,13 @@ public enum RallyError: LocalizedError {
 }
 
 public enum PointMath {
+    public static let minimumDuration = 0.1
+
+    public enum BoundaryEdge: Equatable, Sendable {
+        case start
+        case end
+    }
+
     public static func validate(_ points: [Point], duration: Double) throws -> [Point] {
         guard points.count <= 2000 else { throw RallyError.message("A match can contain at most 2,000 points.") }
         let sorted = points.sorted { $0.start < $1.start }
@@ -66,6 +73,47 @@ public enum PointMath {
             if i > 0 && sorted[i - 1].end > p.start { throw RallyError.message("Points cannot overlap.") }
         }
         return sorted
+    }
+
+    /// Clamps `edge` of `points[index]` to `time` without overlapping neighbors or shrinking below `minimumDuration`.
+    public static func trim(_ points: [Point], index: Int, edge: BoundaryEdge, to time: Double, duration: Double) -> [Point] {
+        guard points.indices.contains(index), time.isFinite, duration.isFinite else { return points }
+        var copy = points
+        var point = copy[index]
+        switch edge {
+        case .start:
+            let lo = index > 0 ? copy[index - 1].end : 0
+            let hi = max(lo, point.end - minimumDuration)
+            point.start = min(max(lo, time), hi)
+        case .end:
+            let hi = index + 1 < copy.count ? copy[index + 1].start : max(0, duration)
+            let lo = min(hi, point.start + minimumDuration)
+            point.end = max(lo, min(hi, time))
+        }
+        copy[index] = point
+        return copy
+    }
+
+    /// Splits `points[index]` into two touching points at `time`, or nil when either half would be shorter than `minimumDuration`.
+    public static func split(_ points: [Point], index: Int, at time: Double) -> [Point]? {
+        guard points.indices.contains(index), time.isFinite else { return nil }
+        let point = points[index]
+        guard time >= point.start + minimumDuration, time <= point.end - minimumDuration else { return nil }
+        var copy = points
+        copy.replaceSubrange(index...index, with: [
+            Point(start: point.start, end: time),
+            Point(start: time, end: point.end)
+        ])
+        return copy
+    }
+
+    /// Joins `points[index]` through `points[index + 1].end` into one point, or nil when there is no next point.
+    public static func mergeWithNext(_ points: [Point], index: Int) -> [Point]? {
+        guard points.indices.contains(index), index + 1 < points.count else { return nil }
+        var copy = points
+        copy[index] = Point(start: copy[index].start, end: copy[index + 1].end)
+        copy.remove(at: index + 1)
+        return copy
     }
 
     public static func sourceTime(at playbackTime: Double, points: [Point]) -> Double {
@@ -89,6 +137,20 @@ public enum PointMath {
             cursor += p.duration
         }
         return cursor
+    }
+
+    /// Steps from `sourceTime` by `delta` seconds. In Points Only mode, steps along the
+    /// stitched composition timeline so backward/forward steps cross cuts cleanly instead of
+    /// landing in a gap and snapping back to the cut boundary.
+    public static func steppedSourceTime(from sourceTime: Double, by delta: Double, points: [Point], pointOnly: Bool, duration: Double) -> Double {
+        guard sourceTime.isFinite, delta.isFinite, duration.isFinite else { return sourceTime }
+        let clampedDuration = max(0, duration)
+        guard pointOnly else { return min(clampedDuration, max(0, sourceTime + delta)) }
+        guard !points.isEmpty else { return 0 }
+        let compTotal = points.reduce(0) { $0 + $1.duration }
+        let currentComp = playbackTime(at: sourceTime, points: points)
+        let nextComp = min(compTotal, max(0, currentComp + delta))
+        return self.sourceTime(at: nextComp, points: points)
     }
 }
 

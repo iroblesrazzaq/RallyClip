@@ -2838,11 +2838,16 @@ def library_playback(item_id: str):
     return jsonify(payload), 200
 
 
-def _segments_payload(item_id: str, intervals: list[tuple[float, float]]) -> Dict[str, Any]:
+def _segments_payload(
+    item_id: str,
+    intervals: list[tuple[float, float]],
+    *,
+    edited: Optional[bool] = None,
+) -> Dict[str, Any]:
     return {
         "segments": [{"start": start, "end": end} for start, end in intervals],
         "point_duration_s": round(sum(end - start for start, end in intervals), 3),
-        "edited": _library_store().has_edited_segments(item_id),
+        "edited": _library_store().has_edited_segments(item_id) if edited is None else edited,
     }
 
 
@@ -2888,14 +2893,21 @@ def _invalidate_library_export(item_id: str) -> None:
 
 @app.route("/api/library/<item_id>/segments", methods=["GET"])
 def library_segments(item_id: str):
-    path = _resolve_library_segments(item_id)
-    if path is None:
-        return jsonify({"error": "CSV not available"}), 404
-    try:
-        intervals = _sorted_point_intervals(path)
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    return jsonify(_segments_payload(item_id, intervals)), 200
+    for _ in range(2):
+        path = _resolve_library_segments(item_id)
+        if path is None:
+            return jsonify({"error": "CSV not available"}), 404
+        try:
+            intervals = _sorted_point_intervals(path)
+        except FileNotFoundError:
+            continue
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        # read_point_intervals returns [] if segments_edited.csv vanished before exists().
+        if not intervals and not path.exists():
+            continue
+        return jsonify(_segments_payload(item_id, intervals, edited=(path.name == EDITED_SEGMENTS_FILENAME))), 200
+    return jsonify({"error": "CSV not available"}), 404
 
 
 @app.route("/api/library/<item_id>/segments", methods=["PUT"])

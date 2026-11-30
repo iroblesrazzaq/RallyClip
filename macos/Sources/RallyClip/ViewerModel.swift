@@ -27,10 +27,15 @@ final class ViewerModel: ObservableObject {
     @Published var selectedForExport: Set<Int> = []
     @Published var window = TimelineWindow()
     @Published var notice: String?
+    @Published private(set) var undoStack: [[Point]] = []
+    @Published private(set) var activeDragHit: TimelineWindow.HandleHit?
+    private(set) var frameStep = 1.0 / 30.0
+    private var activeDragSnapshot: [Point]?
     private var savedPoints: [Point] = []
     private var playbackPoints: [Point] = []
     private var observer: Any?
     private var endObserver: NSObjectProtocol?
+    private var keyMonitor: Any?
     private var statusObserver: NSKeyValueObservation?
     private var buildTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
@@ -43,6 +48,13 @@ final class ViewerModel: ObservableObject {
     var pointDuration: Double { points.reduce(0) { $0 + $1.duration } }
     var currentPoint: Point? { points.indices.contains(selected) ? points[selected] : nil }
     var hasChanges: Bool { points != savedPoints }
+    var isDraggingHandle: Bool { activeDragHit != nil }
+    var canUndo: Bool { editing && !undoStack.isEmpty && !saving && !isDraggingHandle }
+    var canSplit: Bool {
+        guard editing, !saving, !isDraggingHandle, let point = currentPoint else { return false }
+        return sourceTime >= point.start + PointMath.minimumDuration && sourceTime <= point.end - PointMath.minimumDuration
+    }
+    var canMergeNext: Bool { editing && !saving && !isDraggingHandle && points.indices.contains(selected) && selected + 1 < points.count }
 
     init(match: Match, backend: Backend) {
         self.match = match; self.backend = backend; name = match.name
@@ -67,6 +79,10 @@ final class ViewerModel: ObservableObject {
                 self.playing = false
             }
         }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handleKeyDown(event) ? nil : event
+        }
     }
 
     func load() async {
@@ -86,7 +102,11 @@ final class ViewerModel: ObservableObject {
             let intervals = pointOnly && !editing ? points : [Point(start: 0, end: total)]
             if intervals.isEmpty { player.replaceCurrentItem(with: nil); pendingSeek = nil; loading = false; return }
             let composition = try await CompositionBuilder.build(sources: sources, points: intervals)
+            let fps: Float? = if let track = composition.tracks(withMediaType: .video).first {
+                try? await track.load(.nominalFrameRate)
+            } else { nil }
             guard ticket == generation, !Task.isCancelled else { return }
+            frameStep = (fps ?? 0) > 1 ? 1.0 / Double(fps!) : 1.0 / 30.0
             playbackPoints = intervals
             let item = AVPlayerItem(asset: composition)
             item.preferredForwardBufferDuration = 3
@@ -102,16 +122,16 @@ final class ViewerModel: ObservableObject {
         catch { if ticket == generation { self.error = error.localizedDescription; pendingSeek = nil; loading = false } }
     }
     /// exact: false while scrubbing, so each drag step decodes from a nearby keyframe.
-    func seek(_ time: Double, autoplay: Bool? = nil, exact: Bool = true) {
+    func seek(_ time: Double, autoplay: Bool? = nil, exact: Bool = true, reveal: Bool = true) {
         guard time.isFinite else { return }
         seekGeneration += 1; let ticket = seekGeneration
         let source = min(total, max(0, time))
-        if loading { window.reveal(source, total: total); pendingSeek = (source, autoplay); sourceTime = source; return }
+        if loading { if reveal { window.reveal(source, total: total) }; pendingSeek = (source, autoplay); sourceTime = source; return }
         let target = pointOnly && !editing ? PointMath.playbackTime(at: source, points: playbackPoints) : source
         // In Points Only a time in a gap lands at the next point; keep that on screen. A drag step
         // reveals the time under the pointer, so the window does not jump while scrubbing.
         let landed = pointOnly && !editing ? PointMath.landedTime(at: source, points: playbackPoints) : source
-        window.reveal(exact ? landed : source, total: total)
+        if reveal { window.reveal(exact ? landed : source, total: total) }
         let resume = autoplay ?? playing
         if !resume { player.pause(); playing = false }
         let tolerance = exact ? CMTime.zero : CMTime(seconds: 0.5, preferredTimescale: 600)
@@ -147,45 +167,174 @@ final class ViewerModel: ObservableObject {
         }
     }
     func jump(_ index: Int) { guard points.indices.contains(index) else { return }; selected = index; seek(points[index].start) }
+    func stepTime(by delta: Double) {
+        guard !loading, !isDraggingHandle else { return }
+        let usePointsOnly = pointOnly && !editing
+        let next = PointMath.steppedSourceTime(
+            from: sourceTime,
+            by: delta,
+            points: playbackPoints,
+            pointOnly: usePointsOnly,
+            duration: total
+        )
+        seek(next, autoplay: false, exact: true)
+        if !editing, let index = points.firstIndex(where: { next >= $0.start && next < $0.end }) {
+            selected = index
+        }
+    }
     func changeMode() { buildTask?.cancel(); buildTask = Task { await rebuild() } }
-    func enterEdit() { player.pause(); playing = false; editing = true; changeMode() }
-    func discardEdit() { points = savedPoints; selected = min(selected, max(0, points.count - 1)); editing = false; changeMode() }
+    func enterEdit() {
+        player.pause(); playing = false; undoStack = []; activeDragHit = nil; activeDragSnapshot = nil; editing = true; changeMode()
+    }
+    func discardEdit() {
+        guard !isDraggingHandle else { return }
+        points = savedPoints; undoStack = []; activeDragHit = nil; activeDragSnapshot = nil
+        selected = min(selected, max(0, points.count - 1)); editing = false; changeMode()
+    }
     func saveEdit() async {
+        guard !isDraggingHandle else { return }
         saving = true; defer { saving = false }
         do {
             let valid = try PointMath.validate(points, duration: total)
             let response = try await backend.save(valid, id: match.id)
             points = response.segments; savedPoints = points; edited = response.edited; selectedForExport = []
+            undoStack = []; activeDragHit = nil; activeDragSnapshot = nil
             editing = false; await rebuild(); notice = "Point edits saved"
         } catch { self.error = error.localizedDescription }
     }
     func reset() async {
+        guard !isDraggingHandle else { return }
         saving = true; defer { saving = false }
         do {
             let response = try await backend.reset(match.id)
             points = response.segments; savedPoints = points; edited = false; editing = false; selectedForExport = []
+            undoStack = []; activeDragHit = nil; activeDragSnapshot = nil
             selected = 0; await rebuild(); notice = "Restored model predictions"
         } catch { self.error = error.localizedDescription }
     }
+    private func pushUndo(_ snapshot: [Point]? = nil) {
+        let state = snapshot ?? points
+        guard undoStack.last != state else { return }
+        undoStack.append(state)
+        if undoStack.count > 200 { undoStack.removeFirst(undoStack.count - 200) }
+    }
+    func undo() {
+        guard canUndo, let previous = undoStack.popLast() else { return }
+        points = previous
+        selected = min(selected, max(0, points.count - 1))
+        selectedForExport = []
+    }
+    func beginHandleDrag(_ hit: TimelineWindow.HandleHit) {
+        guard editing, !saving, points.indices.contains(hit.index) else { return }
+        activeDragHit = hit
+        activeDragSnapshot = points
+        selected = hit.index
+        let edgeTime = hit.edge == .start ? points[hit.index].start : points[hit.index].end
+        seek(edgeTime, autoplay: false, exact: false, reveal: false)
+    }
+    func cancelHandleDrag() {
+        activeDragHit = nil
+        activeDragSnapshot = nil
+        if points.indices.contains(selected) {
+            seek(sourceTime, autoplay: false, exact: true, reveal: false)
+        }
+    }
+    func updateHandleDrag(_ hit: TimelineWindow.HandleHit, to time: Double, done: Bool) {
+        guard editing, !saving, activeDragHit == hit, points.indices.contains(hit.index) else {
+            activeDragHit = nil
+            activeDragSnapshot = nil
+            return
+        }
+        points = PointMath.trim(points, index: hit.index, edge: hit.edge, to: time, duration: total)
+        let clamped = hit.edge == .start ? points[hit.index].start : points[hit.index].end
+        seek(clamped, autoplay: false, exact: done, reveal: false)
+        if done {
+            if let snap = activeDragSnapshot, snap != points { pushUndo(snap) }
+            activeDragHit = nil
+            activeDragSnapshot = nil
+        }
+    }
+    func setBoundary(start: Bool, to value: Double) {
+        guard editing, !saving, !isDraggingHandle, points.indices.contains(selected), value.isFinite else { return }
+        let updated = PointMath.trim(points, index: selected, edge: start ? .start : .end, to: value, duration: total)
+        guard updated != points else { return }
+        pushUndo()
+        points = updated
+    }
     func trim(start: Bool) {
-        guard !saving, points.indices.contains(selected) else { return }
-        var point = points[selected]
-        if start { point.start = max(selected > 0 ? points[selected - 1].end : 0, min(sourceTime, point.end - 0.1)) }
-        else { point.end = min(selected + 1 < points.count ? points[selected + 1].start : total, max(sourceTime, point.start + 0.1)) }
-        points[selected] = point
+        setBoundary(start: start, to: sourceTime)
+    }
+    func nudgeBoundary(start: Bool, by delta: Double) {
+        guard editing, !saving, !isDraggingHandle, let point = currentPoint else { return }
+        let target = (start ? point.start : point.end) + delta
+        let updated = PointMath.trim(points, index: selected, edge: start ? .start : .end, to: target, duration: total)
+        guard updated != points else { return }
+        pushUndo()
+        points = updated
+        let clamped = start ? points[selected].start : points[selected].end
+        seek(clamped, autoplay: false, exact: true)
+    }
+    func splitPoint() {
+        guard canSplit, let split = PointMath.split(points, index: selected, at: sourceTime) else { return }
+        pushUndo()
+        points = split
+        selected = min(selected + 1, points.count - 1)
+        selectedForExport = []
+    }
+    func mergeNextPoint() {
+        guard canMergeNext, let merged = PointMath.mergeWithNext(points, index: selected) else { return }
+        pushUndo()
+        points = merged
+        selectedForExport = []
     }
     func addPoint() {
-        guard !saving else { return }
-        let start = max(0, min(sourceTime, total - 0.1))
+        guard !saving, !isDraggingHandle else { return }
+        let start = max(0, min(sourceTime, total - PointMath.minimumDuration))
         guard !points.contains(where: { start >= $0.start && start < $0.end }) else { error = "There is already a point here."; return }
+        pushUndo()
         let next = points.first { $0.start > start }?.start ?? total
         points.append(Point(start: start, end: min(start + 8, next)))
         points.sort { $0.start < $1.start }; selected = points.firstIndex { $0.start == start } ?? 0
         selectedForExport = []  // highlight picks are indices; an insert shifts them
     }
     func deletePoint() {
-        guard !saving, points.indices.contains(selected) else { return }
+        guard !saving, !isDraggingHandle, points.indices.contains(selected) else { return }
+        pushUndo()
         points.remove(at: selected); selected = min(selected, max(0, points.count - 1)); selectedForExport = []
+    }
+    /// Handles single-key and arrow shortcuts on the main viewer window when no text field, sheet, or modal dialog has focus.
+    func handleKeyDown(_ event: NSEvent) -> Bool {
+        guard let window = event.window,
+              window.identifier?.rawValue == "main",
+              window.isKeyWindow,
+              window.attachedSheet == nil,
+              NSApp.modalWindow == nil,
+              !(window.firstResponder is NSText) else { return false }
+        guard !loading, !isDraggingHandle, exportProgress == nil else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "z" {
+            guard canUndo else { return false }
+            undo(); return true
+        }
+        if event.keyCode == 123 || event.keyCode == 124 {
+            let dir = event.keyCode == 123 ? -1.0 : 1.0
+            if flags.isEmpty { stepTime(by: dir * frameStep); return true }
+            if flags == .shift { stepTime(by: dir * 0.5); return true }
+            return false
+        }
+        guard editing, !saving, flags.isEmpty else { return false }
+        if event.keyCode == 51 || event.keyCode == 117 {
+            guard currentPoint != nil else { return false }
+            deletePoint(); return true
+        }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "[": trim(start: true); return true
+        case "]": trim(start: false); return true
+        case "s": if canSplit { splitPoint() }; return true
+        case "m": if canMergeNext { mergeNextPoint() }; return true
+        default: return false
+        }
     }
     func exportCSV() {
         let panel = NSSavePanel(); panel.nameFieldStringValue = "\(name)_points.csv"; panel.allowedContentTypes = [.commaSeparatedText]
@@ -239,8 +388,10 @@ final class ViewerModel: ObservableObject {
     func cancelExport() { exportTask?.cancel(); Task { await exporter.cancel() } }
     func close() {
         generation += 1; seekGeneration += 1; buildTask?.cancel(); player.pause(); player.replaceCurrentItem(with: nil)
+        activeDragHit = nil; activeDragSnapshot = nil
         if let observer { player.removeTimeObserver(observer); self.observer = nil }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         statusObserver = nil
         cancelExport()
     }
