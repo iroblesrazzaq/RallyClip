@@ -65,4 +65,5 @@ The current public stable desktop release is `v0.8.0'. The models (court detecto
 Current non-user-facing features and long term ideas
 - OPTIMIZE TF OUTTA THE MODELS TO MAKE THEM FASTER AND BETTER!!!! (always)
 - Match scoring: seems pretty hard. Will need a rework of architecture to track way more stuff (need player identity, tracking who won point, which will require many more models + labelled data I don't have)
-- iOS: have put this off for a long time but maybe I'll get to it. Main reason I haven't is b/c I don't have a passion for iOS, but might as well throw up the inshallah to claude. 
+- iOS: have put this off for a long time but maybe I'll get to it. Main reason I haven't is b/c I don't have a passion for iOS, but might as well throw up the inshallah to claude.
+- Creating a dataset of user matches that are labelled correctly (user needs to go over and check and correct etc). Have to think through how to do it b/c need ppl to annotate in standardized way and byzantine/arbitrarily bad labels from very small subset can tank model perf. Trying to think of a way where I don't have to watch through every match - could do some loss/gradient methods where we only keep data without large loss spike or large unique gradient direction? Think this would be cool. 
