@@ -39,7 +39,7 @@ Do not combine the `cpu` and `gpu` extras — they install conflicting ONNX Runt
 
 CLI, training, and extra install notes live in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
 
-## Recent features
+## Recent + upcoming features
 - improved court detector + model performance:
     - I switched the old heuristic CV court detector with a new deep learning model. Here's a case where the old one failed and the new one kills it:
       ![Old heuristic court detector vs new DL court model, diagonal view](docs/images/court_old_vs_new_diagonal.jpg)
