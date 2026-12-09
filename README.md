@@ -39,7 +39,7 @@ Do not combine the `cpu` and `gpu` extras — they install conflicting ONNX Runt
 
 CLI, training, and extra install notes live in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
 
-## Features coming soon (in rough order)
+## Recent features
 - improved court detector + model performance:
     - I switched the old heuristic CV court detector with a new deep learning model. Here's a case where the old detector did decently, and we can still see huge improvements from the new detector (old on the left, new on the right):
 
@@ -60,19 +60,11 @@ CLI, training, and extra install notes live in [`docs/ENVIRONMENT.md`](docs/ENVI
 
 
 ## Current release status
-The current public stable desktop release is `v0.5.0`. The native v0.6 desktop
-is being prepared on `feat/native-macos`; this branch's release workflow builds,
-signs, and notarizes it using the existing Apple credentials. The verified v0.6
+The current public stable desktop release is `v0.8.0'. The models (court detector, temporal pose convnent) are available in the model artifact to 1. decrease size of dmg and 2. allow people to download latest model without using macOS: 
 [model artifact](https://github.com/iroblesrazzaq/RallyClip/releases/tag/artifact-rallyclip_v0.8.0)
-is available for source and CI builds.
 
 ## Stuff I'm thinking about
 Current non-user-facing features and long term ideas
 - OPTIMIZE TF OUTTA THE MODELS TO MAKE THEM FASTER AND BETTER!!!! (always)
-- Match scoring: seems pretty hard. Will need a rework of architecture to track way more stuff (need player identity, tracking who won point, which will require much more advanced arch and more data presumably)
-- 4k support
-- allow for files > 2Gb on desktop (web gui with local backend is fine) cuz i fixed memory issue so now we stream and dont load everything into memory lol
-
-The next platform is iOS. The native desktop's media and point-timeline code is
-isolated in `RallyClipKit`, while inference still uses the proven bundled Python
-engine on macOS.
+- Match scoring: seems pretty hard. Will need a rework of architecture to track way more stuff (need player identity, tracking who won point, which will require many more models + labelled data I don't have)
+- iOS: have put this off for a long time but maybe I'll get to it. Main reason I haven't is b/c I don't have a passion for iOS, but might as well throw up the inshallah to claude. 
