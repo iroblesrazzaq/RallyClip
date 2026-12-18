@@ -1,6 +1,6 @@
 # RallyClip
 
-RallyClip is an open-source tool for tennis video segmentation. It extracts rally/point intervals from full match footage and outputs a segmented video plus optional CSV timestamps.
+RallyClip is an open-source tool for tennis video segmentation. It extracts rally/point intervals from full match footage and outputs a segmented video plus optional CSV timestamps. To learn more, read the [ RallyClip blog](https://ismaelroblesrazzaq.github.io/blog/)!
 
 ## To run
 
