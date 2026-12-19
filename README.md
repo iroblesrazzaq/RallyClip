@@ -40,7 +40,8 @@ Do not combine the `cpu` and `gpu` extras — they install conflicting ONNX Runt
 CLI, training, and extra install notes live in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
 
 ## Recent + upcoming features
-- improved court detector + model performance
+- pretty big increase in model perf
+- dropping really good court detector soon
 - doubles support (actually coming soon now, latest singles model can perform ok on doubles due to yolo window filtering top and bottom half of court to distinguish players on near vs far side of court)
 
 
