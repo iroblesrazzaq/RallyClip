@@ -111,6 +111,13 @@
       "evidence": "2026-10-30: held-out test (5 videos, once, merge gap 0) six-bin F1 0.432 vs v0.6.0 0.389, delta CI95 [+0.027, +0.071], 5/5 wins. CV pooled F1 (new limits) 0.564 at gap 0, 0.572 at gap 5 s. ONNX parity vs the PyTorch checkpoint 2.86e-06. Golden regenerated: 4.867-23.466 -> 4.992-23.471."
     },
     {
+      "id": "model-v081",
+      "name": "Default artifact v0.8.1: per-serve classifier (epoch 65), faults as separate clips (merge gap 0, 3 s floor)",
+      "status": "passing",
+      "verification": "PYTHONPATH=src:tests $PY -m pytest -q -p no:cacheprovider tests/test_cli_golden_parity.py tests/test_runtime_feature_contract.py tests/test_court_model.py tests/test_heatmap_runtime.py tests/test_release_packaging.py; (cd models/rallyclip_v0.8.1 && shasum -a 256 -c SHA256SUMS)",
+      "evidence": "2026-12-20: held-out test (10 videos: 5 SwingVision + 5 YouTube, once, this model and decode) per-serve six-bin F1 0.535 vs v0.8.0-rc2 0.312, 10/10 wins; 0.336 vs 0.427 on point-merged labels (faults split by design). CV pooled F1 0.597 vs v0.8.0 0.323. ONNX parity vs the PyTorch checkpoint 2.50e-06 (re-export gives identical ORT outputs). Golden regenerated: 4.992-23.471 -> 5.208-23.465. Default gate 632 passed, 1 skipped, 38 deselected; golden + court + export + packaging + fetch 48 passed; swift test 32 passed; SHA256SUMS OK. End to end on this branch (default artifact, CLI): held-out 85b4c224 (45 clips) and yt02 (50 clips) segment CSVs are byte-identical to the scored test run."
+    },
+    {
       "id": "native-ui-zoom-library-theme",
       "name": "Native timeline zoom (pinch, cmd+scroll, +/- buttons, 1 s limit, also in Edit Points); edge drag handles, split, merge, nudges, frame-step, shortcuts, and undo in Edit Points; library rename and sort (date processed, name, custom drag order); green tennis accent",
       "status": "active",

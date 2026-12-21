@@ -624,3 +624,31 @@ data/labels/metric, not optimization.** Do not re-run these:
   was not scored again with the gap.
 - **Rejected:** a later epoch from the long runs (lower pooled CV F1);
   picking the gap on test; F2 as the selection metric.
+
+## 2026-12-20 — Ship v0.8.1: per-serve model, faults as separate clips
+
+- **What:** New default artifact `rallyclip_v0.8.1`. The classifier and scaler
+  are trained on per-serve labels: each serve is its own segment (start =
+  serve contact - 2 s; a fault ends at contact + 2 s; a serve that goes in ends
+  at the point end + 0.5 s). Train set: 33 SwingVision videos + 6 YouTube
+  matches, cosine over 300 epochs stopped at 100, checkpoint epoch 65. Pose,
+  court model and features are byte-identical to v0.8.0. Decode:
+  `merge_gap_sec` 5.0 -> 0.0 and `hybrid_min_duration_sec` 4.0 -> 3.0.
+- **Why:** With point-level labels the model had to call walking time after a
+  fault positive and identical-looking time between points negative. Held-out
+  test (10 videos: 5 SwingVision + 5 YouTube, scored once on this exact model
+  and decode, per-serve labels): six-bin F1 0.535 vs v0.8.0-rc2 0.312 (rc1
+  0.355), better on 10/10 videos (SV 0.599, YT 0.426). CV pooled F1 0.597 vs
+  v0.8.0 0.323 on the same folds. Epoch, threshold 0.5 and the 3 s floor were
+  picked on CV only. ONNX parity vs the PyTorch checkpoint 2.50e-06.
+- **Faults stay separate (user's call):** a faulted first serve is its own
+  ~4 s clip before the second-serve clip. On point-merged labels the test F1
+  is 0.336 vs 0.427 for rc2, because of that split. Merging faults into the
+  point would need a merge gap picked on CV and would ship on CV evidence
+  only; the user chose to ship what was tested.
+- **Why the 3 s floor:** the 4 s floor dropped most 4 s fault segments (only
+  32 % of faults were touched); 3 s gives CV 0.597 vs 0.496.
+- **Rejected:** a 5 s merge gap (joins about half of faults to their second
+  serve and the rest not, since the second serve comes a median 9.1 s after
+  the first); pose at 1280 (`ps1280`, still running; changes the pose
+  contract, not an incremental release).
