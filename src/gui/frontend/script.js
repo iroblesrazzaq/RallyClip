@@ -792,6 +792,14 @@ class RallyClipApp {
             parts.push(`${item.n_segments} point${item.n_segments === 1 ? "" : "s"}`);
         }
         if (typeof item.point_duration_s === "number") parts.push(`${Math.round(item.point_duration_s)}s points`);
+        if (
+            typeof item.n_segments === "number" &&
+            item.n_segments > 0 &&
+            typeof item.point_duration_s === "number" &&
+            Number.isFinite(item.point_duration_s)
+        ) {
+            parts.push(`${Math.round(item.point_duration_s / item.n_segments)}s avg/point`);
+        }
         if (typeof item.duration_s === "number") parts.push(`${Math.round(item.duration_s)}s video`);
         if (item.created) parts.push(this.formatDate(item.created));
         return parts.join(" · ");
