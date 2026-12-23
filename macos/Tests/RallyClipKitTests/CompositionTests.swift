@@ -249,4 +249,201 @@ final class CompositionTests: XCTestCase {
             XCTFail("A point the clips do not cover must not produce a shorter composition")
         } catch { XCTAssertTrue(error.localizedDescription.contains("do not cover")) }
     }
+
+    /// One 60 fps clip, an existing file at the destination, and an exporter that wraps its session.
+    func stallSetup(limit: Duration, wrap: @escaping @Sendable (AVAssetExportSession) -> any ExportRun) async throws
+        -> (root: URL, source: Source, output: URL, exporter: VideoExporter) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let input = root.appendingPathComponent("60fps.mp4")
+        try await clip(at: input, color: 50, frameRate: 60)
+        let output = root.appendingPathComponent("export.mp4")
+        try Data("keep".utf8).write(to: output)
+        return (root, Source(path: input.path, start: 0, duration: 2), output, VideoExporter(stallLimit: limit, wrap: wrap))
+    }
+
+    func stagingLeft(in root: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(".rallyclip-") }
+    }
+
+    func testStallTwiceGivesTheErrorWithoutWaitingForTheSessionsAndCleansUp() async throws {
+        let calls = Counter()
+        let setup = try await stallSetup(limit: .milliseconds(600)) { calls.next(); return StuckRun($0) }
+        defer { try? FileManager.default.removeItem(at: setup.root) }
+        let started = ContinuousClock.now
+        do {
+            try await setup.exporter.export(sources: [setup.source], points: [Point(start: 0.25, end: 1.25)], to: setup.output) { _ in }
+            XCTFail("An export that stalls twice must fail")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("stopped making progress"), "\(error)") }
+        XCTAssertEqual(calls.value, 2, "One retry, then the error")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(10))
+        XCTAssertEqual(try Data(contentsOf: setup.output), Data("keep".utf8), "An existing file must not be touched")
+        XCTAssertEqual(try stagingLeft(in: setup.root), [])
+    }
+
+    func testStallThenRetrySucceeds() async throws {
+        let calls = Counter()
+        let setup = try await stallSetup(limit: .milliseconds(600)) { calls.next() == 1 ? StuckRun($0) as any ExportRun : $0 }
+        defer { try? FileManager.default.removeItem(at: setup.root) }
+        try await setup.exporter.export(sources: [setup.source], points: [Point(start: 0.25, end: 1.25)], to: setup.output) { _ in }
+        XCTAssertEqual(calls.value, 2)
+        let duration = try await AVURLAsset(url: setup.output).load(.duration)
+        XCTAssertEqual(duration.seconds, 1.0, accuracy: 0.05)
+        XCTAssertEqual(try stagingLeft(in: setup.root), [])
+    }
+
+    func testLateFirstSessionDoesNoHarmToTheRetry() async throws {
+        let calls = Counter()
+        let setup = try await stallSetup(limit: .milliseconds(600)) { calls.next() == 1 ? LateRun($0) as any ExportRun : $0 }
+        defer { try? FileManager.default.removeItem(at: setup.root) }
+        try await setup.exporter.export(sources: [setup.source], points: [Point(start: 0.25, end: 1.25)], to: setup.output) { _ in }
+        try await Task.sleep(for: .seconds(2.5))  // the first session writes its file late, then returns
+        XCTAssertEqual(calls.value, 2)
+        let duration = try await AVURLAsset(url: setup.output).load(.duration)
+        XCTAssertEqual(duration.seconds, 1.0, accuracy: 0.05)
+        XCTAssertEqual(try stagingLeft(in: setup.root), [], "What the late session wrote is removed")
+    }
+
+    func testOtherErrorIsNotRetried() async throws {
+        let calls = Counter()
+        let setup = try await stallSetup(limit: .milliseconds(600)) { calls.next(); return FailingRun($0) }
+        defer { try? FileManager.default.removeItem(at: setup.root) }
+        do {
+            try await setup.exporter.export(sources: [setup.source], points: [Point(start: 0.25, end: 1.25)], to: setup.output) { _ in }
+            XCTFail("A failed export must throw")
+        } catch { XCTAssertFalse(error.localizedDescription.contains("stopped making progress"), "\(error)") }
+        XCTAssertEqual(calls.value, 1)
+        XCTAssertEqual(try Data(contentsOf: setup.output), Data("keep".utf8))
+        XCTAssertEqual(try stagingLeft(in: setup.root), [])
+    }
+
+    func testUserCancelDuringTheRetryEndsIt() async throws {
+        let calls = Counter()
+        let setup = try await stallSetup(limit: .milliseconds(600)) { calls.next() == 1 ? StuckRun($0) as any ExportRun : BusyRun($0) }
+        defer { try? FileManager.default.removeItem(at: setup.root) }
+        let task = Task {
+            try await setup.exporter.export(sources: [setup.source], points: [Point(start: 0.25, end: 1.25)], to: setup.output) { _ in }
+        }
+        while calls.value < 2 { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(300))
+        let started = ContinuousClock.now
+        task.cancel()
+        do { try await task.value; XCTFail("A cancelled export must throw") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
+        XCTAssertEqual(calls.value, 2, "A cancel is not retried")
+        XCTAssertEqual(try Data(contentsOf: setup.output), Data("keep".utf8))
+        XCTAssertEqual(try stagingLeft(in: setup.root), [])
+    }
+
+    func testNoProgressIsReportedAfterTheExportEnds() async throws {
+        let reports = Counter()
+        // Ends before the first 150 ms progress check, so any report comes after the end.
+        try await ExportStall.run(QuickRun(), limit: .seconds(60)) { _ in reports.next() }
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(reports.value, 0, "A late report would leave the app showing an export in progress")
+    }
+
+    func testSlowExportThatKeepsProgressingIsNotStopped() async throws {
+        let setup = try await stallSetup(limit: .seconds(1)) { SlowStartRun($0) }
+        defer { try? FileManager.default.removeItem(at: setup.root) }
+        let started = ContinuousClock.now
+        try await setup.exporter.export(sources: [setup.source], points: [Point(start: 0.25, end: 1.25)], to: setup.output) { _ in }
+        XCTAssertGreaterThan(ContinuousClock.now - started, .seconds(2), "The export ran longer than the stall limit")
+        let duration = try await AVURLAsset(url: setup.output).load(.duration)
+        XCTAssertEqual(duration.seconds, 1.0, accuracy: 0.05)
+        XCTAssertEqual(try stagingLeft(in: setup.root), [])
+    }
+
+    func testUserCancelEndsAStuckExport() async throws {
+        let setup = try await stallSetup(limit: .seconds(60)) { StuckRun($0) }
+        defer { try? FileManager.default.removeItem(at: setup.root) }
+        let task = Task {
+            try await setup.exporter.export(sources: [setup.source], points: [Point(start: 0.25, end: 1.25)], to: setup.output) { _ in }
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        let started = ContinuousClock.now
+        task.cancel()
+        do { try await task.value; XCTFail("A cancelled export must throw") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
+        XCTAssertEqual(try Data(contentsOf: setup.output), Data("keep".utf8))
+        XCTAssertEqual(try stagingLeft(in: setup.root), [])
+    }
+}
+
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock(); private var count = 0
+    var value: Int { lock.withLock { count } }
+    @discardableResult func next() -> Int { lock.withLock { count += 1; return count } }
+}
+
+/// Stuck until cancelled, then writes its file late (after the retry has finished) and returns.
+final class LateRun: ExportRun, @unchecked Sendable {
+    let session: AVAssetExportSession
+    private let cancelled = Counter()
+    init(_ session: AVAssetExportSession) { self.session = session }
+    var progress: Float { 0.3 }
+    func export() async {
+        while cancelled.value == 0 { try? await Task.sleep(for: .milliseconds(20)) }
+        try? await Task.sleep(for: .seconds(1.5))
+        if let url = session.outputURL {
+            FileManager.default.createFile(atPath: url.path, contents: Data(repeating: 2, count: 1024))
+            FileManager.default.createFile(atPath: url.path + ".sb-late", contents: Data(repeating: 2, count: 1024))
+        }
+    }
+    func cancelExport() { cancelled.next() }
+}
+
+/// Ends at once without running the session, so the export fails with a non-stall error.
+final class FailingRun: ExportRun, @unchecked Sendable {
+    init(_ session: AVAssetExportSession) {}
+    var progress: Float { 0 }
+    func export() async {}
+    func cancelExport() {}
+}
+
+/// Keeps reporting progress but never finishes and ignores cancel.
+final class QuickRun: ExportRun, @unchecked Sendable {
+    var progress: Float { 1 }
+    func export() async { try? await Task.sleep(for: .milliseconds(20)) }
+    func cancelExport() {}
+}
+final class BusyRun: ExportRun, @unchecked Sendable {
+    private let ticks = Counter()
+    init(_ session: AVAssetExportSession) {}
+    var progress: Float { Float(ticks.next()) / 1_000_000 }
+    func export() async { try? await Task.sleep(for: .seconds(3600)) }
+    func cancelExport() {}
+}
+
+/// Starts writing like a real session, then never finishes and ignores cancel, as in the hang seen on 2026-12-22.
+final class StuckRun: ExportRun, @unchecked Sendable {
+    let session: AVAssetExportSession
+    init(_ session: AVAssetExportSession) { self.session = session }
+    var progress: Float { 0.3 }
+    func export() async {
+        if let url = session.outputURL {
+            FileManager.default.createFile(atPath: url.path, contents: Data())
+            FileManager.default.createFile(atPath: url.path + ".sb-test", contents: Data(repeating: 1, count: 1024))
+        }
+        try? await Task.sleep(for: .seconds(3600))
+    }
+    func cancelExport() {}
+}
+
+/// Reports small steps for 2.4 s, longer than the 1 s limit, then runs the real export.
+final class SlowStartRun: ExportRun, @unchecked Sendable {
+    let session: AVAssetExportSession
+    private let lock = NSLock()
+    private var warmup: Float = 0, forwarding = false
+    init(_ session: AVAssetExportSession) { self.session = session }
+    var progress: Float { lock.withLock { forwarding ? session.progress : warmup } }
+    func export() async {
+        for step in 1...12 {
+            try? await Task.sleep(for: .milliseconds(200))
+            lock.withLock { warmup = Float(step) / 100 }
+        }
+        lock.withLock { forwarding = true }
+        await session.export()
+    }
+    func cancelExport() { session.cancelExport() }
 }

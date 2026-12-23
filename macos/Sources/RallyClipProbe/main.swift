@@ -13,6 +13,8 @@ struct Probe {
         let player = AVPlayer(playerItem: AVPlayerItem(asset: composition))
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         player.currentItem!.add(output)
+        // A test tool: play silently so a run never sounds on the user's Mac. Export is unaffected.
+        player.isMuted = true
         player.play()
         let start = Date()
         var lastTime = 0.0, began = false, samples = 0, maxJump = 0.0, frames = 0
