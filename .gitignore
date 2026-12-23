@@ -127,3 +127,14 @@ debug.ipynb
 
 macos/.build/
 macos/.swiftpm/
+
+# local-only working files
+/AGENTS.md
+/features.json
+/.claude/
+/.cursor/
+/scripts/agent/
+/tests/test_agent_review.py
+/docs/*.md
+/docs/perf/
+/docs/archive/
