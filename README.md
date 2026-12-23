@@ -49,8 +49,8 @@ CLI, training, and extra install notes live in [`docs/ENVIRONMENT.md`](docs/ENVI
 
 
 ## Current release status
-The current public stable desktop release is `v0.8.0'. The models (court detector, temporal pose convnent) are available in the model artifact to 1. decrease size of dmg and 2. allow people to download latest model without using macOS: 
-[model artifact](https://github.com/iroblesrazzaq/RallyClip/releases/tag/artifact-rallyclip_v0.8.0)
+The current public stable desktop release is `v0.8.1`. The models (court detector, temporal pose convnent) are available in the model artifact to 1. decrease size of dmg and 2. allow people to download latest model without using macOS: 
+[model artifact](https://github.com/iroblesrazzaq/RallyClip/releases/tag/artifact-rallyclip_v0.8.1)
 
 ## Stuff I'm thinking about
 Current non-user-facing features and long term ideas

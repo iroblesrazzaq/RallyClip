@@ -624,3 +624,70 @@ data/labels/metric, not optimization.** Do not re-run these:
   was not scored again with the gap.
 - **Rejected:** a later epoch from the long runs (lower pooled CV F1);
   picking the gap on test; F2 as the selection metric.
+
+## 2026-12-20 — Ship v0.8.1: per-serve model, faults as separate clips
+
+- **What:** New default artifact `rallyclip_v0.8.1`. The classifier and scaler
+  are trained on per-serve labels: each serve is its own segment (start =
+  serve contact - 2 s; a fault ends at contact + 2 s; a serve that goes in ends
+  at the point end + 0.5 s). Train set: 33 SwingVision videos + 6 YouTube
+  matches, cosine over 300 epochs stopped at 100, checkpoint epoch 65. Pose,
+  court model and features are byte-identical to v0.8.0. Decode:
+  `merge_gap_sec` 5.0 -> 0.0 and `hybrid_min_duration_sec` 4.0 -> 3.0.
+- **Why:** With point-level labels the model had to call walking time after a
+  fault positive and identical-looking time between points negative. Held-out
+  test (10 videos: 5 SwingVision + 5 YouTube, scored once on this exact model
+  and decode, per-serve labels): six-bin F1 0.535 vs v0.8.0-rc2 0.312 (rc1
+  0.355), better on 10/10 videos (SV 0.599, YT 0.426). CV pooled F1 0.597 vs
+  v0.8.0 0.323 on the same folds. Epoch, threshold 0.5 and the 3 s floor were
+  picked on CV only. ONNX parity vs the PyTorch checkpoint 2.50e-06.
+- **Faults stay separate (user's call):** a faulted first serve is its own
+  ~4 s clip before the second-serve clip. On point-merged labels the test F1
+  is 0.336 vs 0.427 for rc2, because of that split. Merging faults into the
+  point would need a merge gap picked on CV and would ship on CV evidence
+  only; the user chose to ship what was tested.
+- **Why the 3 s floor:** the 4 s floor dropped most 4 s fault segments (only
+  32 % of faults were touched); 3 s gives CV 0.597 vs 0.496.
+- **Rejected:** a 5 s merge gap (joins about half of faults to their second
+  serve and the rest not, since the second serve comes a median 9.1 s after
+  the first); pose at 1280 (`ps1280`, still running; changes the pose
+  contract, not an incremental release).
+
+## 2026-12-22 — Native export stops itself when it makes no progress
+
+- **What:** `VideoExporter` watches export progress. If progress does not move
+  for 180 s, it asks the session to cancel, removes the staging file and its
+  `.sb-` side file, and throws "The export stopped making progress … Try the
+  export again." It does not wait for the session to answer, because a stuck
+  session may never return. An existing file at the destination is never
+  touched. No automatic retry.
+- **Why:** on 2026-12-22 a 1080p60 HEVC export of a 2-clip cut hung with the
+  Mac awake for over an hour: the encoder session stayed open, idle, at the
+  join between the two clips. The app waited forever with no error. The path
+  is new since v0.8.0 (#81 chose HEVC for HDR and >30.5 fps). Repeats of one
+  2-clip 1080p60 cut: HEVC hung 7 of 60, H.264 0 of 60 (but H.264 copied the
+  H.264 source without re-encoding, so it never used the encoder). Every hang
+  stopped near the join between the two clips, with all export threads idle.
+  The root cause is not known.
+- **Why 180 s:** a healthy 120 s 1080p60 HEVC export took 44 s, and its
+  progress never stayed flat for more than 1.4 s. 180 s leaves room for slow
+  Macs, slow disks and the final write of a long match. The timer uses
+  `SuspendingClock`, so time asleep does not count.
+- **Open:** whether to change the HEVC choice is the user's call; this
+  change only makes a hang end with an error instead of waiting forever.
+
+## 2026-12-22 — A stalled export is retried once (user's call)
+
+- **What:** the stall limit is 60 s (was 180 s). After a stall, the export runs
+  once more with a new session and a new staging file name, for both presets,
+  so a first session that is still stuck cannot write to or remove the second
+  try's file. If the late session returns, what it wrote is removed. A second
+  stall shows the existing error. A user cancel or any other error is not
+  retried.
+- **Why 60 s:** a 390 s 1080p60 HEVC export (697 MB) took 138 s and its
+  progress never stayed flat for more than 0.8 s, final file write included.
+- **Evidence:** in the muted probe, HEVC pair 2 exports stalled 3 times in 60
+  runs, and all 3 retries in the same process succeeded with the right length
+  and no staging file left. The H.264 preset on an HEVC source re-encoded to
+  H.264 at 60 fps and hung 0 of 30. The root cause is still not known; the
+  HEVC choice from #81 stays.

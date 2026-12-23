@@ -16,7 +16,8 @@ equivalent alternative; `.venv-train` is what was verified 2026-07-03.)
 PYTHONPATH=src:tests $PY -m pytest -q -m "not slow and not e2e" -p no:cacheprovider
 ```
 
-Last known (2026-10-30, artifact v0.8.0 merged with main after #74): **629 passed, 1 skipped, 38 deselected, ~116s**.
+Last known (2026-12-20, artifact v0.8.1, per-serve model): **632 passed, 1 skipped, 38 deselected, ~113s**.
+(2026-10-30, artifact v0.8.0 merged with main after #74: 629 passed, 1 skipped, 38 deselected, ~116s.)
 (2026-10-29, batch-2 CoreML pose on artifact v0.6.1: 625 passed, 1 skipped, 38 deselected, ~121s.)
 (2026-10-29, v0.7.2 UI branch with the library rename route, no local v0.6 artifacts:
 601 passed, 19 skipped, 38 deselected, ~38s.)
@@ -43,7 +44,7 @@ Last known (2026-10-27): exit 0 with `.venv-train`.
 
 ## Native macOS
 
-`swift test --package-path macos`: **32 passed** on 2026-11-29 (28 with 60 fps + 30 fps 10-bit HLG HEVC export tests, 26 on 2026-10-29): timeline zoom
+`swift test --package-path macos`: **39 passed** on 2026-12-22 with the export stall check and retry tests (stall twice gives the error and cleans up, stall then retry succeeds, a late first session does no harm, other errors are not retried, cancel during the retry, slow export with progress passes, user cancel ends a stuck export); 32 on 2026-11-29 (28 with 60 fps + 30 fps 10-bit HLG HEVC export tests, 26 on 2026-10-29): timeline zoom
 window (anchor, 1 s limit, pan, reveal, off-screen playhead, hour labels, bar click hit test, zoomed edge-handle hit test + seam tie-break, Points Only gap seek), point trim/split/merge/Points-Only cut-step math, and library sort/drag order, plus a
 synthetic camera-boundary composition/export/frame-content test, 60 fps + HDR HEVC export tests, mixed-rotation rejection, a point end just past the footage, only touched clips opened, and the intro schedule. Swift requires
 normal host access to its caches and media services.
@@ -67,9 +68,10 @@ Bundle.module mutant; passes on the fix.
 PYTHONPATH=src:tests $PY -m pytest -q -p no:cacheprovider tests/test_cli_golden_parity.py
 ```
 
-Last known (2026-10-30, v0.8.0 artifact, golden regenerated): with
+Last known (2026-12-20, v0.8.1 artifact, golden regenerated 4.992-23.471 -> 5.208-23.465): with
 `tests/test_court_model.py`, `tests/test_coreml_static_export.py`, `tests/test_release_packaging.py` and
-`tests/test_artifact_fetch.py`, **47 passed, ~25s**.
+`tests/test_artifact_fetch.py`, **48 passed, ~33s**.
+(2026-10-30, v0.8.0 artifact, golden regenerated: same set, 47 passed, ~25s.)
 (2026-10-29, batch-2 CoreML pose, v0.6.1 artifact, golden unchanged: with
 `tests/test_court_model.py` and `tests/test_coreml_static_export.py`, 14 passed, 22.4s.)
 (2026-10-29, line-model court mask, v0.6.0 golden unchanged: 1 passed, 15.2s.)

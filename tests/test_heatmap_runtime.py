@@ -246,11 +246,15 @@ def _shipped_decode_params() -> dict:
     return json.loads(manifest.read_text(encoding="utf-8"))["postprocess"]["params"]
 
 
-@pytest.mark.parametrize("merge_gap_sec,expected_rows", [(None, 1), (0.0, 2)])
-def test_shipped_merge_gap_joins_points_3s_apart(tmp_path, monkeypatch, merge_gap_sec, expected_rows):
-    """Two 5 s points 3 s apart: the shipped manifest (merge_gap_sec 5.0) gives one row."""
+@pytest.mark.parametrize("merge_gap_sec,expected_rows", [(None, 2), (5.0, 1)])
+def test_shipped_decode_keeps_points_3s_apart_separate(tmp_path, monkeypatch, merge_gap_sec, expected_rows):
+    """Two 5 s points 3 s apart: the shipped manifest (merge_gap_sec 0.0) keeps two rows.
+
+    Per-serve model: a fault and its second serve must stay separate clips. A 5 s
+    merge gap (the v0.8.0 decode) would join them.
+    """
     params = _shipped_decode_params()
-    assert params["merge_gap_sec"] == 5.0
+    assert params["merge_gap_sec"] == 0.0
     if merge_gap_sec is not None:
         params = {**params, "merge_gap_sec": merge_gap_sec}
     n = 80
@@ -270,6 +274,30 @@ def test_shipped_merge_gap_joins_points_3s_apart(tmp_path, monkeypatch, merge_ga
     assert result.intervals_sec[-1][1] == pytest.approx(69 / FPS, abs=0.4)
     rows = (tmp_path / "out" / "match_segments.csv").read_text(encoding="utf-8").splitlines()[1:]
     assert len(rows) == expected_rows
+
+
+@pytest.mark.parametrize("min_duration_sec,expected_rows", [(None, 1), (4.0, 0)])
+def test_shipped_decode_keeps_a_short_fault_clip(tmp_path, monkeypatch, min_duration_sec, expected_rows):
+    """A 3.6 s segment (a fault: serve contact -2 s to +2 s, cut a bit short) survives
+    the shipped 3 s duration floor; the v0.8.0 floor of 4 s would drop it."""
+    params = _shipped_decode_params()
+    assert params["hybrid_min_duration_sec"] == 3.0
+    if min_duration_sec is not None:
+        params = {**params, "hybrid_min_duration_sec": min_duration_sec}
+    n = 40
+    point = np.full(n, 0.05, dtype=np.float32)
+    point[5:24] = 0.95  # 1.0-4.6 s
+    start = np.zeros(n, dtype=np.float32)
+    start[5] = 0.95
+    end = np.zeros(n, dtype=np.float32)
+    end[23] = 0.95
+    _install_fakes(monkeypatch, np.stack([point, start, end], axis=0))
+
+    result = build_analysis_model(_make_request(tmp_path), _spec(tmp_path, params), _fake_deps()).run()
+
+    assert len(result.intervals_sec) == expected_rows
+    if expected_rows:
+        assert result.intervals_sec[0] == (pytest.approx(5 / FPS, abs=0.4), pytest.approx(23 / FPS, abs=0.4))
 
 
 def test_heatmap_model_segments_video_from_intervals(tmp_path, monkeypatch):
